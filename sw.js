@@ -1,4 +1,4 @@
-const CACHE = 'rotary-v2';
+const CACHE = 'rotary-v3';
 const FILES = ['./', './index.html', './css/style.css', './js/app.js', './js/supabase.js', './manifest.json'];
 
 self.addEventListener('install', e => {

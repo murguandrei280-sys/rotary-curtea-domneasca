@@ -9,7 +9,8 @@ const screen = document.getElementById('screen');
 const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', 'Oct', 'Noi', 'Dec'];
 
 // Date încărcate din Supabase în loadData().
-let currentUser = null, events = [], announcements = [], alumni = [], pending = [];
+let currentUser = null, events = [], announcements = [], alumni = [], pending = [], names = {};
+let editId = null; // id-ul evenimentului editat în Panou Admin
 let view = 'loading'; // loading | auth | pending | rejected | app
 let authMode = 'login', authMsg = '';
 
@@ -41,7 +42,7 @@ function renderHome() {
   let html = `
     <div class="top">
       <div><small>Bună,</small><strong>${esc(currentUser.first_name)}</strong></div>
-      <button class="bell" data-filter="anunturi" aria-label="Anunțuri"><i data-lucide="bell"></i></button>
+      <button class="bell" data-notif aria-label="Notificări"><i data-lucide="bell"></i>${unread().length ? `<span class="bell-badge">${unread().length}</span>` : ''}</button>
     </div>
     <label class="search"><i data-lucide="search"></i>
       <input id="q" type="search" placeholder="Caută evenimente, anunțuri..." value="${esc(state.query)}"></label>
@@ -79,7 +80,7 @@ function eventRow(e) {
 
 function announcementRow(a) {
   return `<div class="card"><div><h4>${esc(a.title)}</h4><p>${esc(a.body)}</p></div>
-    ${a.is_pinned ? '<i class="pin" data-lucide="pin"></i>' : ''}</div>`;
+    ${a.is_pinned ? '<span class="pinned"><i class="pin" data-lucide="pin"></i>Fixat</span>' : ''}</div>`;
 }
 
 const MONTHS_FULL = ['Ianuarie', 'Februarie', 'Martie', 'Aprilie', 'Mai', 'Iunie', 'Iulie', 'August', 'Septembrie', 'Octombrie', 'Noiembrie', 'Decembrie'];
@@ -123,6 +124,9 @@ function renderCalendar() {
     ${sel.map(eventDetail).join('') || '<p class="muted empty">Alege o zi marcată pentru detalii.</p>'}`;
 }
 
+const adminBtns = e => !currentUser.is_admin ? '' : `<div class="row2 adm">
+  <button class="btn-secondary" data-edit="${e.id}">Editează</button><button class="btn-rej" data-del="${e.id}">Șterge</button></div>`;
+
 function eventDetail(e) {
   const d = new Date(e.starts_at);
   return `
@@ -131,11 +135,14 @@ function eventDetail(e) {
       <p>${d.getDate()} ${MONTHS[d.getMonth()]} · ${fmtTime(d)} · ${esc(e.location)}</p>
       <p class="desc">${esc(e.description)}</p>
       <p>Destinat: ${e.target_roles.map(r => ROLE_LABEL[r]).join(', ')}</p>
+      <p class="count"><b>${e.rsvp_count} ${e.rsvp_count === 1 ? 'participant' : 'participanți'}</b></p>
+      ${currentUser.is_admin && e.rsvp_count ? `<p>Vin: ${esc(e.event_rsvps.map(r => names[r.user_id] || 'Necunoscut').join(', '))}</p>` : ''}
       <button class="btn-primary ${e.user_going ? 'going' : ''}" data-rsvp="${e.id}">${e.user_going ? 'Participi ✓' : 'Particip la eveniment'}</button>
       <div class="row2">
         <a class="btn-secondary" href="${gcalUrl(e)}" target="_blank" rel="noopener">Google Calendar</a>
         <button class="btn-secondary" data-ics="${e.id}">Apple / Outlook</button>
       </div>
+      ${adminBtns(e)}
     </div>`;
 }
 
@@ -211,26 +218,64 @@ let flash = '';
 
 const field = (name, label, type = 'text') =>
   `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(currentUser[name] ?? '')}" ${name.endsWith('_name') ? 'required' : ''}></label>`;
-const pad = n => Array.from({ length: n }, (_, i) => `<option>${String(i).padStart(2, '0')}</option>`).join('');
-const audience = () => `<div class="aud">${Object.entries(ROLE_LABEL).map(([r, l]) =>
-  `<label><input type="checkbox" name="aud" value="${r}" checked> ${l}</label>`).join('')}</div>`;
+const pad = (n, sel) => Array.from({ length: n }, (_, i) => { const v = String(i).padStart(2, '0'); return `<option ${v === sel ? 'selected' : ''}>${v}</option>`; }).join('');
+const audience = (roles = Object.keys(ROLE_LABEL)) => `<div class="aud">${Object.entries(ROLE_LABEL).map(([r, l]) =>
+  `<label><input type="checkbox" name="aud" value="${r}" ${roles.includes(r) ? 'checked' : ''}> ${l}</label>`).join('')}</div>`;
+const p2 = n => String(n).padStart(2, '0');
+
+// ---- Notificări ----
+const READ_KEY = 'rotary-read-notifs';
+const readSet = () => new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]'));
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+function notifs() {
+  const now = new Date(), out = [];
+  events.filter(visible).forEach(e => {
+    const start = new Date(e.starts_at), days = Math.round((startOfDay(start) - startOfDay(now)) / 864e5);
+    if (e.created_at && now - new Date(e.created_at) < 7 * 864e5) out.push({ id: 'new:' + e.id, e, label: 'Eveniment nou', t: new Date(e.created_at) });
+    if (start >= now && days <= 3) out.push({ id: 'soon:' + e.id, e, t: start,
+      label: 'În curând · ' + (days === 0 ? 'Azi' : days === 1 ? 'Mâine' : `În ${days} zile`) });
+  });
+  return out.sort((a, b) => b.t - a.t);
+}
+const unread = () => { const r = readSet(); return notifs().filter(n => !r.has(n.id)); };
+const markRead = ids => localStorage.setItem(READ_KEY, JSON.stringify([...new Set([...readSet(), ...ids])]));
+
+function renderNotifs() {
+  const r = readSet(), list = notifs();
+  return `<div class="overlay" data-close><div class="sheet">
+    <div class="sheet-head"><h3>Notificări</h3><button data-close aria-label="Închide"><i data-lucide="x"></i></button></div>
+    ${list.length ? `<button class="btn-secondary" data-readall>Marchează toate ca citite</button>` : ''}
+    ${list.map(n => `<div class="card ${r.has(n.id) ? 'read' : ''}" data-nitem="${n.id}"><div><h4>${esc(n.e.title)}</h4>
+      <p>${n.label} · ${n.e.starts_at ? new Date(n.e.starts_at).getDate() + ' ' + MONTHS[new Date(n.e.starts_at).getMonth()] : ''}</p></div>
+      ${r.has(n.id) ? '' : '<i class="dot"></i>'}</div>`).join('') || '<p class="muted empty">Nicio notificare.</p>'}
+  </div></div>`;
+}
 
 function renderCont() {
   const u = currentUser, msg = flash; flash = '';
   const ok = k => msg === k ? '<p class="ok">Salvat ✓</p>' : '';
+  const ed = events.find(e => e.id === editId), eds = ed && new Date(ed.starts_at);
+  const v = (k, d = '') => esc(ed ? ed[k] ?? '' : d);
   const admin = !u.is_admin ? '' : `
     <h2>Panou Admin</h2>
     <form class="panel" data-form="event">
-      <h4>Adaugă eveniment nou</h4>
-      <label class="field"><span>Titlu</span><input name="title" required></label>
-      <label class="field"><span>Data</span><input name="date" type="date" required></label>
-      <div class="row2"><label class="field"><span>Ora</span><select name="hour">${pad(24)}</select></label>
-        <label class="field"><span>Minute</span><select name="minute">${pad(60)}</select></label></div>
-      <label class="field"><span>Locație</span><input name="location" required></label>
-      <label class="field"><span>Descriere</span><textarea name="description" rows="3"></textarea></label>
-      <span class="lbl">Audiență</span>${audience()}
-      <button class="btn-primary">Adaugă evenimentul</button>${ok('event')}
+      <h4>${ed ? 'Editează evenimentul' : 'Adaugă eveniment nou'}</h4>
+      <label class="field"><span>Titlu</span><input name="title" value="${v('title')}" required></label>
+      <label class="field"><span>Data</span><input name="date" type="date" value="${ed ? `${eds.getFullYear()}-${p2(eds.getMonth() + 1)}-${p2(eds.getDate())}` : ''}" required></label>
+      <div class="row2"><label class="field"><span>Ora</span><select name="hour">${pad(24, ed && p2(eds.getHours()))}</select></label>
+        <label class="field"><span>Minute</span><select name="minute">${pad(60, ed && p2(eds.getMinutes()))}</select></label></div>
+      <label class="field"><span>Locație</span><input name="location" value="${v('location')}" required></label>
+      <label class="field"><span>Descriere</span><textarea name="description" rows="3">${v('description')}</textarea></label>
+      <span class="lbl">Audiență</span>${audience(ed?.target_roles)}
+      <button class="btn-primary">${ed ? 'Salvează modificările' : 'Adaugă evenimentul'}</button>
+      ${ed ? '<button type="button" class="btn-secondary" data-canceledit>Renunță</button>' : ''}${ok('event')}
     </form>
+    <div class="panel"><h4>Evenimente</h4>
+      ${[...events].sort((a, b) => new Date(b.starts_at) - new Date(a.starts_at)).map(e => `<div class="pend"><div><b>${esc(e.title)}</b>
+        <p>${new Date(e.starts_at).toLocaleDateString('ro-RO')}</p></div>
+        <button class="btn-go" data-edit="${e.id}">Editează</button><button class="btn-rej" data-del="${e.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun eveniment.</p>'}
+    </div>
     <form class="panel" data-form="news">
       <h4>Adaugă anunț nou</h4>
       <label class="field"><span>Titlu</span><input name="title" required></label>
@@ -238,6 +283,11 @@ function renderCont() {
       <span class="lbl">Audiență</span>${audience()}
       <button class="btn-primary">Publică anunțul</button>${ok('news')}
     </form>
+    <div class="panel"><h4>Anunțuri</h4>
+      ${[...announcements].sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at)).map(a => `<div class="pend"><div><b>${esc(a.title)}</b>
+        ${a.is_pinned ? '<p>Fixat</p>' : ''}</div>
+        <button class="btn-go" data-pin="${a.id}">${a.is_pinned ? 'Anulează fixarea' : 'Fixează'}</button><button class="btn-rej" data-delan="${a.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun anunț.</p>'}
+    </div>
     <div class="panel"><h4>Conturi în așteptarea aprobării</h4>
       ${pending.map(p => `<div class="pend"><div><b>${esc(`${p.first_name || ''} ${p.last_name || ''}`.trim())}</b>
         <p>${esc(p.email)}</p><p>${esc([ROLE_ONE[p.role], p.profession, p.graduated_faculty || p.current_faculty].filter(Boolean).join(' · '))}</p></div>
@@ -316,16 +366,18 @@ async function loadData() {
   if (error) throw error;
   currentUser = me;
   if (me.status !== 'approved') { view = me.status === 'rejected' ? 'rejected' : 'pending'; return; }
-  const [ev, an, al, pe] = await Promise.all([
+  const [ev, an, al, pe, nm] = await Promise.all([
     sb.from('events').select('*, event_rsvps(user_id)'),
     sb.from('announcements').select('*'),
     sb.from('alumni_directory').select('*'),
-    me.is_admin ? sb.from('profiles').select('*').eq('status', 'pending') : { data: [] }
+    me.is_admin ? sb.from('profiles').select('*').eq('status', 'pending') : { data: [] },
+    me.is_admin ? sb.from('profiles').select('id, first_name, last_name') : { data: [] }
   ]);
   const bad = [ev, an, al, pe].find(r => r.error);
   if (bad) throw bad.error;
   events = ev.data.map(e => ({ ...e, rsvp_count: e.event_rsvps.length, user_going: e.event_rsvps.some(r => r.user_id === me.id) }));
   announcements = an.data; alumni = al.data; pending = pe.data;
+  names = Object.fromEntries((nm.data || []).map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()])); // lipsa accesului nu blochează aplicația
   view = 'app';
   initCal();
 }
@@ -343,6 +395,13 @@ async function boot() {
 }
 
 const signOut = async () => { await sb.auth.signOut(); authMsg = ''; authMode = 'login'; boot(); };
+
+function openEvent(id) {
+  const d = new Date(events.find(x => x.id === id).starts_at);
+  Object.assign(cal, { y: d.getFullYear(), m: d.getMonth(), sel: dayKey(d) });
+  state.tab = 'calendar';
+  render();
+}
 
 async function toggleRsvp(id) {
   const e = events.find(x => x.id === id), going = !e.user_going;
@@ -387,8 +446,11 @@ document.addEventListener('submit', async ev => {
     return alert('Alege cel puțin o audiență.');
   } else if (kind === 'event') {
     const start = new Date(`${fd.get('date')}T${fd.get('hour')}:${fd.get('minute')}`);
-    ({ error } = await sb.from('events').insert({ title: fd.get('title').trim(), description: fd.get('description').trim(),
-      starts_at: start.toISOString(), location: fd.get('location').trim(), target_roles: roles, created_by: currentUser.id }));
+    const row = { title: fd.get('title').trim(), description: fd.get('description').trim(),
+      starts_at: start.toISOString(), location: fd.get('location').trim(), target_roles: roles };
+    ({ error } = editId ? await sb.from('events').update(row).eq('id', editId)
+      : await sb.from('events').insert({ ...row, created_by: currentUser.id }));
+    if (!error) editId = null;
     if (!error) { await loadData(); Object.assign(cal, { y: start.getFullYear(), m: start.getMonth(), sel: dayKey(start) }); }
   } else {
     ({ error } = await sb.from('announcements').insert({ title: fd.get('title').trim(), body: fd.get('body').trim(),
@@ -406,22 +468,36 @@ function render() {
     screen.innerHTML = view === 'loading' ? '<p class="muted empty">Se încarcă...</p>' : view === 'auth' ? renderAuth() : renderGate();
     return;
   }
-  screen.innerHTML = TABS[state.tab].render();
+  screen.innerHTML = TABS[state.tab].render() + (state.notif ? renderNotifs() : '');
   document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
   lucide.createIcons();
 }
 
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-auth],[data-signout],[data-recheck]');
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck]');
   if (!t) return;
   if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
   if (t.dataset.signout !== undefined) return signOut();
   if (t.dataset.recheck !== undefined) return boot();
   if (t.dataset.rsvp) return toggleRsvp(t.dataset.rsvp);
-  if (t.dataset.event) {
-    const d = new Date(events.find(x => x.id === t.dataset.event).starts_at);
-    Object.assign(cal, { y: d.getFullYear(), m: d.getMonth(), sel: dayKey(d) });
-    state.tab = 'calendar';
+  if (t.dataset.event) return openEvent(t.dataset.event);
+  if (t.dataset.notif !== undefined) { state.notif = true; return render(); }
+  if (t.dataset.close !== undefined) {
+    if (ev.target.closest('.sheet') && !ev.target.closest('.sheet-head button')) return; // click în interiorul foii
+    state.notif = false; return render();
+  }
+  if (t.dataset.readall !== undefined) { markRead(notifs().map(n => n.id)); return render(); }
+  if (t.dataset.nitem) { markRead([t.dataset.nitem]); state.notif = false; return openEvent(t.dataset.nitem.split(':')[1]); }
+  if (t.dataset.edit) { editId = t.dataset.edit; state.tab = 'cont'; render(); return scrollTo(0, 0); }
+  if (t.dataset.canceledit !== undefined) { editId = null; return render(); }
+  if (t.dataset.del || t.dataset.delan || t.dataset.pin) {
+    const q = t.dataset.pin ? sb.from('announcements').update({ is_pinned: !announcements.find(a => a.id === t.dataset.pin).is_pinned }).eq('id', t.dataset.pin)
+      : (t.dataset.del ? sb.from('events') : sb.from('announcements')).delete().eq('id', t.dataset.del || t.dataset.delan);
+    if (!t.dataset.pin && !confirm(t.dataset.del ? 'Sigur ștergi acest eveniment?' : 'Sigur ștergi acest anunț?')) return;
+    const { error } = await q;
+    if (error) return alert('Nu s-a putut efectua acțiunea: ' + error.message);
+    if (t.dataset.del === editId) editId = null;
+    await loadData();
     return render();
   }
   if (t.dataset.pending) {
