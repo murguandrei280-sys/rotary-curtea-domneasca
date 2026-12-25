@@ -1,0 +1,458 @@
+const TABS = {
+  acasa: { render: renderHome },
+  calendar: { render: renderCalendar },
+  alumni: { render: renderAlumni },
+  cont: { render: renderCont }
+};
+const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți' };
+const screen = document.getElementById('screen');
+const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', 'Oct', 'Noi', 'Dec'];
+
+// Date încărcate din Supabase în loadData().
+let currentUser = null, events = [], announcements = [], alumni = [], pending = [];
+let view = 'loading'; // loading | auth | pending | rejected | app
+let authMode = 'login', authMsg = '';
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const forMe = item => (item.target_roles || []).includes(currentUser.role);
+const fmtTime = d => d.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', hour12: false });
+const visible = e => currentUser.is_admin || forMe(e);
+const dayKey = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+const ROLE_LABEL = { membru: 'Membri', alumni: 'Alumni', bursier: 'Bursieri' };
+
+function matches(q, ...fields) {
+  return fields.join(' ').toLowerCase().includes(q);
+}
+
+function renderHome() {
+  const q = state.query.trim().toLowerCase();
+  const now = new Date();
+  const evs = events
+    .filter(e => visible(e) && new Date(e.starts_at) >= now && matches(q, e.title, e.description, e.location))
+    .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+  const news = announcements
+    .filter(a => visible(a) && matches(q, a.title, a.body))
+    .sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at));
+  const showEv = state.filter !== 'anunturi', showAn = state.filter !== 'evenimente';
+
+  const chips = [['toate', 'Toate'], ['evenimente', 'Evenimente'], ['anunturi', 'Anunțuri']]
+    .map(([k, l]) => `<button class="chip ${state.filter === k ? 'active' : ''}" data-filter="${k}">${l}</button>`).join('');
+
+  let html = `
+    <div class="top">
+      <div><small>Bună,</small><strong>${esc(currentUser.first_name)}</strong></div>
+      <button class="bell" data-filter="anunturi" aria-label="Anunțuri"><i data-lucide="bell"></i></button>
+    </div>
+    <label class="search"><i data-lucide="search"></i>
+      <input id="q" type="search" placeholder="Caută evenimente, anunțuri..." value="${esc(state.query)}"></label>
+    <div class="chips">${chips}</div>`;
+
+  if (showEv && evs.length) {
+    html += heroCard(evs[0]) + `<h2>Următoarele</h2>` + evs.slice(1, 5).map(eventRow).join('');
+  }
+  if (showAn && news.length) html += `<h2>Anunțuri</h2>` + news.map(announcementRow).join('');
+  if (!(showEv && evs.length) && !(showAn && news.length)) html += `<p class="muted empty">Niciun rezultat.</p>`;
+  return html;
+}
+
+function heroCard(e) {
+  const d = new Date(e.starts_at);
+  return `
+    <section class="hero">
+      <div class="hero-head">
+        <div class="notch"><div class="date-badge"><b>${d.getDate()}</b><span>${MONTHS[d.getMonth()]}</span></div></div>
+        <div><p>Cel mai apropiat eveniment</p><h3>${esc(e.title)}</h3><p>${fmtTime(d)} · ${esc(e.location)}</p></div>
+      </div>
+      ${e.image_url ? `<img src="${esc(e.image_url)}" alt="">` : ''}
+      <div class="rsvp-bar"><span>${e.rsvp_count} ${e.rsvp_count === 1 ? 'participant' : 'participanți'}</span>
+        <button class="btn-go ${e.user_going ? 'going' : ''}" data-rsvp="${e.id}">${e.user_going ? 'Participi ✓' : 'Particip'}</button></div>
+    </section>`;
+}
+
+function eventRow(e) {
+  const d = new Date(e.starts_at);
+  const who = e.target_roles.length === 3 ? 'Toți' : e.target_roles.map(r => ROLE_LABEL[r]).join(' & ');
+  return `<div class="card" data-event="${e.id}"><div><h4>${esc(e.title)}</h4>
+    <p>${who} · ${d.getDate()} ${MONTHS[d.getMonth()]}, ${fmtTime(d)}</p></div>
+    <i data-lucide="arrow-up-right"></i></div>`;
+}
+
+function announcementRow(a) {
+  return `<div class="card"><div><h4>${esc(a.title)}</h4><p>${esc(a.body)}</p></div>
+    ${a.is_pinned ? '<i class="pin" data-lucide="pin"></i>' : ''}</div>`;
+}
+
+const MONTHS_FULL = ['Ianuarie', 'Februarie', 'Martie', 'Aprilie', 'Mai', 'Iunie', 'Iulie', 'August', 'Septembrie', 'Octombrie', 'Noiembrie', 'Decembrie'];
+const ROLE_COLOR = { membru: '#17458F', bursier: '#F5A623', alumni: '#9A5B06' };
+
+const cal = {};
+// Implicit: luna și ziua următorului eveniment vizibil (sau azi, dacă nu există).
+function initCal() {
+  const first = events.filter(e => visible(e) && new Date(e.starts_at) >= new Date())
+    .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at))[0];
+  const d = first ? new Date(first.starts_at) : new Date();
+  Object.assign(cal, { y: d.getFullYear(), m: d.getMonth(), sel: dayKey(d) });
+}
+
+function renderCalendar() {
+  const byDay = {};
+  events.filter(visible).forEach(e => (byDay[dayKey(new Date(e.starts_at))] ||= []).push(e));
+  const todayKey = dayKey(new Date());
+  const lead = (new Date(cal.y, cal.m, 1).getDay() + 6) % 7; // luni = 0
+  const days = new Date(cal.y, cal.m + 1, 0).getDate();
+  let cells = '<span></span>'.repeat(lead);
+  for (let n = 1; n <= days; n++) {
+    const k = `${cal.y}-${cal.m}-${n}`, evs = byDay[k] || [];
+    const roles = ['membru', 'bursier', 'alumni'].filter(r => evs.some(e => e.target_roles.includes(r)));
+    const dots = roles.map(r => `<i style="background:${ROLE_COLOR[r]}"></i>`).join('');
+    cells += `<button class="day ${k === todayKey ? 'today' : ''} ${k === cal.sel ? 'sel' : ''}" ${evs.length ? `data-day="${k}"` : 'disabled'}><span class="day-num">${n}</span><span class="dots">${dots}</span></button>`;
+  }
+  const legend = Object.entries(ROLE_LABEL).map(([r, l]) => `<span><i style="background:${ROLE_COLOR[r]}"></i>${l}</span>`).join('');
+  const sel = (byDay[cal.sel] || []).sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+  return `
+    <h1>Calendar</h1>
+    <section class="cal">
+      <div class="cal-head">
+        <button data-month="-1" aria-label="Luna anterioară"><i data-lucide="chevron-left"></i></button>
+        <strong>${MONTHS_FULL[cal.m]} ${cal.y}</strong>
+        <button data-month="1" aria-label="Luna următoare"><i data-lucide="chevron-right"></i></button>
+      </div>
+      <div class="cal-grid">${['Lu', 'Ma', 'Mi', 'Jo', 'Vi', 'Sâ', 'Du'].map(d => `<small>${d}</small>`).join('')}${cells}</div>
+      <div class="legend">${legend}</div>
+    </section>
+    ${sel.map(eventDetail).join('') || '<p class="muted empty">Alege o zi marcată pentru detalii.</p>'}`;
+}
+
+function eventDetail(e) {
+  const d = new Date(e.starts_at);
+  return `
+    <div class="detail">
+      <h4>${esc(e.title)}</h4>
+      <p>${d.getDate()} ${MONTHS[d.getMonth()]} · ${fmtTime(d)} · ${esc(e.location)}</p>
+      <p class="desc">${esc(e.description)}</p>
+      <p>Destinat: ${e.target_roles.map(r => ROLE_LABEL[r]).join(', ')}</p>
+      <button class="btn-primary ${e.user_going ? 'going' : ''}" data-rsvp="${e.id}">${e.user_going ? 'Participi ✓' : 'Particip la eveniment'}</button>
+      <div class="row2">
+        <a class="btn-secondary" href="${gcalUrl(e)}" target="_blank" rel="noopener">Google Calendar</a>
+        <button class="btn-secondary" data-ics="${e.id}">Apple / Outlook</button>
+      </div>
+    </div>`;
+}
+
+const icsDate = d => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+
+function gcalUrl(e) {
+  const start = new Date(e.starts_at);
+  const p = new URLSearchParams({ action: 'TEMPLATE', text: e.title ?? '', details: e.description ?? '', location: e.location ?? '',
+    dates: `${icsDate(start)}/${icsDate(new Date(start.getTime() + 2 * 3600e3))}` });
+  return esc(`https://calendar.google.com/calendar/render?${p}`.replace(/%2F/g, '/')); // "/" în dates trebuie să rămână literal
+}
+
+function downloadIcs(e) {
+  const f = icsDate;
+  const alarm = trig => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Eveniment Rotary', `TRIGGER:${trig}`, 'END:VALARM'];
+  const t = s => String(s ?? '').replace(/[\;,]/g, '\\$&').replace(/\n/g, '\\n');
+  const start = new Date(e.starts_at);
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Rotary Iasi Curtea Domneasca//RO', 'BEGIN:VEVENT',
+    `UID:${e.id}@rotary-iasi-curtea-domneasca`, `DTSTAMP:${f(new Date())}`, `DTSTART:${f(start)}`,
+    `DTEND:${f(new Date(start.getTime() + 2 * 3600e3))}`, // shortcut: durată fixă 2h, până avem ends_at
+    `SUMMARY:${t(e.title)}`, `DESCRIPTION:${t(e.description)}`, `LOCATION:${t(e.location)}`,
+    ...alarm('-P1D'), ...alarm('-PT1H'), 'END:VEVENT', 'END:VCALENDAR'].join('\r\n') + '\r\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+  a.download = `${e.id}.ics`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+const AVATAR_COLORS = ['#17458F', '#1E5BB8', '#15803D', '#9A5B06', '#7C3AED', '#BE185D'];
+
+function renderAlumni() {
+  const q = state.aq.trim().toLowerCase();
+  const domains = ['Toți', ...new Set(alumni.map(a => a.domain).filter(Boolean))];
+  const list = alumni.filter(a =>
+    (state.domain === 'Toți' || a.domain === state.domain) &&
+    matches(q, a.first_name, a.last_name, a.domain, a.profession, a.graduated_faculty));
+  return `
+    <h1>Director Alumni</h1><p class="muted" style="margin-top:4px">Rotary Iași Curtea Domnească</p>
+    <label class="search"><i data-lucide="search"></i>
+      <input id="aq" type="search" placeholder="Caută nume, domeniu, profesie..." value="${esc(state.aq)}"></label>
+    <div class="chips">${domains.map(d => `<button class="chip ${state.domain === d ? 'active' : ''}" data-domain="${esc(d)}">${esc(d)}</button>`).join('')}</div>
+    <div style="margin-top:16px">${list.length ? list.map(alumniCard).join('') : '<p class="muted empty">Niciun rezultat.</p>'}</div>`;
+}
+
+function alumniCard(a, i) {
+  const fn = a.first_name || '', ln = a.last_name || '';
+  const name = `${fn} ${ln}`.trim();
+  const color = AVATAR_COLORS[(fn.length + ln.length) % AVATAR_COLORS.length];
+  const msg = encodeURIComponent(`Bună ${fn}, te contactez din aplicația Rotary Iași Curtea Domnească.`);
+  const wa = a.show_phone && a.phone
+    ? `<a class="btn-wa" href="https://wa.me/${a.phone.replace(/\D/g, '')}?text=${msg}" target="_blank" rel="noopener">Scrie pe WhatsApp</a>` : '';
+  return `
+    <div class="alumni-card">
+      <div class="alumni-head">
+        <div class="avatar" style="background:${color}">${esc(fn[0] || '') + esc(ln[0] || '')}</div>
+        <div class="alumni-info">
+          <div class="alumni-name"><h4>${esc(name)}</h4><span class="badge-alumni">Alumni</span></div>
+          ${[[a.domain, a.graduated_faculty], [a.profession]].map(p => p.filter(Boolean).map(esc).join(' · '))
+            .filter(Boolean).map(l => `<p>${l}</p>`).join('')}
+          ${a.email ? `<a class="mail" href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : ''}
+        </div>
+      </div>${wa}
+    </div>`;
+}
+
+// ---- Cont ----
+const ROLE_ONE = { membru: 'Membru', alumni: 'Alumni', bursier: 'Bursier' };
+const PROFILE_FIELDS = ['first_name', 'last_name', 'phone', 'domain', 'profession', 'current_faculty', 'graduated_faculty'];
+let flash = '';
+
+const field = (name, label, type = 'text') =>
+  `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(currentUser[name] ?? '')}" ${name.endsWith('_name') ? 'required' : ''}></label>`;
+const pad = n => Array.from({ length: n }, (_, i) => `<option>${String(i).padStart(2, '0')}</option>`).join('');
+const audience = () => `<div class="aud">${Object.entries(ROLE_LABEL).map(([r, l]) =>
+  `<label><input type="checkbox" name="aud" value="${r}" checked> ${l}</label>`).join('')}</div>`;
+
+function renderCont() {
+  const u = currentUser, msg = flash; flash = '';
+  const ok = k => msg === k ? '<p class="ok">Salvat ✓</p>' : '';
+  const admin = !u.is_admin ? '' : `
+    <h2>Panou Admin</h2>
+    <form class="panel" data-form="event">
+      <h4>Adaugă eveniment nou</h4>
+      <label class="field"><span>Titlu</span><input name="title" required></label>
+      <label class="field"><span>Data</span><input name="date" type="date" required></label>
+      <div class="row2"><label class="field"><span>Ora</span><select name="hour">${pad(24)}</select></label>
+        <label class="field"><span>Minute</span><select name="minute">${pad(60)}</select></label></div>
+      <label class="field"><span>Locație</span><input name="location" required></label>
+      <label class="field"><span>Descriere</span><textarea name="description" rows="3"></textarea></label>
+      <span class="lbl">Audiență</span>${audience()}
+      <button class="btn-primary">Adaugă evenimentul</button>${ok('event')}
+    </form>
+    <form class="panel" data-form="news">
+      <h4>Adaugă anunț nou</h4>
+      <label class="field"><span>Titlu</span><input name="title" required></label>
+      <label class="field"><span>Mesaj</span><textarea name="body" rows="3" required></textarea></label>
+      <span class="lbl">Audiență</span>${audience()}
+      <button class="btn-primary">Publică anunțul</button>${ok('news')}
+    </form>
+    <div class="panel"><h4>Conturi în așteptarea aprobării</h4>
+      ${pending.map(p => `<div class="pend"><div><b>${esc(`${p.first_name || ''} ${p.last_name || ''}`.trim())}</b>
+        <p>${esc(p.email)}</p><p>${esc([ROLE_ONE[p.role], p.profession, p.graduated_faculty || p.current_faculty].filter(Boolean).join(' · '))}</p></div>
+        <button class="btn-go" data-pending="${p.id}" data-act="approve">Aprobă</button>
+        <button class="btn-rej" data-pending="${p.id}" data-act="reject">Respinge</button></div>`).join('') || '<p class="muted">Niciun cont în așteptare.</p>'}
+    </div>`;
+  return `
+    <h1>Cont</h1>
+    <section class="profile">
+      <div class="avatar big">${esc((u.first_name[0] || '') + (u.last_name[0] || ''))}</div>
+      <div><h3>${esc(u.first_name + ' ' + u.last_name)}</h3>
+        <span class="badge-alumni">${ROLE_ONE[u.role]}</span>${u.is_admin ? ' <span class="badge-admin">Admin</span>' : ''}
+        <p>${esc(u.email)}</p></div>
+    </section>
+    <form class="panel" data-form="profile">
+      <h4>Datele mele</h4>
+      ${field('last_name', 'Nume')}${field('first_name', 'Prenume')}${field('phone', 'Telefon', 'tel')}
+      <label class="switch"><span>Afișează numărul meu de telefon în director</span>
+        <input type="checkbox" name="show_phone" ${u.show_phone ? 'checked' : ''}></label>
+      ${field('domain', 'Domeniu')}${field('profession', 'Profesie')}
+      ${field('current_faculty', 'Facultate actuală')}${field('graduated_faculty', 'Facultate absolvită')}
+      <button class="btn-primary">Salvează</button>${ok('profile')}
+    </form>
+    ${admin}
+    <button class="btn-secondary" data-signout style="margin-top:28px">Deconectează-te</button>`;
+}
+
+// ---- Autentificare ----
+const AUTH_ERR = {
+  'Invalid login credentials': 'Email sau parolă incorecte.',
+  'Email not confirmed': 'Confirmă mai întâi adresa de email (verifică inboxul).',
+  'User already registered': 'Există deja un cont cu acest email.'
+};
+const authErr = e => AUTH_ERR[e.message] || (/password/i.test(e.message) ? 'Parola trebuie să aibă minim 6 caractere.' : 'A apărut o eroare: ' + e.message);
+const authField = (name, label, type = 'text', req = true) =>
+  `<label class="field"><span>${label}</span><input name="${name}" type="${type}" ${req ? 'required' : ''}></label>`;
+
+function renderAuth() {
+  const login = authMode === 'login';
+  const toggle = [['login', 'Autentificare'], ['signup', 'Înregistrare']]
+    .map(([k, l]) => `<button class="chip ${authMode === k ? 'active' : ''}" data-auth="${k}">${l}</button>`).join('');
+  const signup = login ? '' : `
+    <div class="row2">${authField('first_name', 'Prenume')}${authField('last_name', 'Nume')}</div>
+    <label class="field"><span>Rol</span><select name="role"><option value="membru">Membru</option>
+      <option value="alumni">Alumni</option><option value="bursier">Bursier</option></select></label>
+    ${authField('phone', 'Telefon (opțional)', 'tel', false)}
+    <label class="switch"><span>Afișează telefonul în director</span><input type="checkbox" name="show_phone"></label>
+    ${authField('domain', 'Domeniu', 'text', false)}${authField('profession', 'Profesie', 'text', false)}
+    ${authField('current_faculty', 'Facultate actuală', 'text', false)}${authField('graduated_faculty', 'Facultate absolvită', 'text', false)}`;
+  return `
+    <h1 style="text-align:center;margin-top:24px">Rotary Iași Curtea Domnească</h1>
+    <div class="chips" style="justify-content:center;margin-top:20px">${toggle}</div>
+    <form class="panel" data-form="${authMode}">
+      ${authField('email', 'Email', 'email')}
+      <label class="field"><span>Parolă</span><input name="password" type="password" minlength="6" required></label>
+      ${signup}
+      <button class="btn-primary">${login ? 'Intră în cont' : 'Creează cont'}</button>
+      ${authMsg ? `<p class="muted" style="margin-top:10px;text-align:center">${esc(authMsg)}</p>` : ''}
+    </form>`;
+}
+
+function renderGate() {
+  const rejected = view === 'rejected';
+  return `
+    <div class="panel" style="margin-top:80px;text-align:center">
+      <h4>${rejected ? 'Cererea ta a fost respinsă' : 'Contul tău este în așteptarea aprobării unui administrator'}</h4>
+      <p class="muted" style="margin-top:8px">${rejected ? 'Pentru detalii, te rugăm să contactezi clubul.'
+        : 'Vei putea folosi aplicația imediat ce contul este aprobat.'}</p>
+      ${rejected ? '' : '<button class="btn-primary" data-recheck>Verifică statusul</button>'}
+      <button class="btn-secondary" data-signout>Deconectează-te</button>
+    </div>`;
+}
+
+async function loadData() {
+  const { data: me, error } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+  if (error) throw error;
+  currentUser = me;
+  if (me.status !== 'approved') { view = me.status === 'rejected' ? 'rejected' : 'pending'; return; }
+  const [ev, an, al, pe] = await Promise.all([
+    sb.from('events').select('*, event_rsvps(user_id)'),
+    sb.from('announcements').select('*'),
+    sb.from('alumni_directory').select('*'),
+    me.is_admin ? sb.from('profiles').select('*').eq('status', 'pending') : { data: [] }
+  ]);
+  const bad = [ev, an, al, pe].find(r => r.error);
+  if (bad) throw bad.error;
+  events = ev.data.map(e => ({ ...e, rsvp_count: e.event_rsvps.length, user_going: e.event_rsvps.some(r => r.user_id === me.id) }));
+  announcements = an.data; alumni = al.data; pending = pe.data;
+  view = 'app';
+  initCal();
+}
+
+async function boot() {
+  view = 'loading'; render();
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) view = 'auth';
+    else { currentUser = { id: session.user.id }; await loadData(); }
+  } catch (e) {
+    view = 'auth'; authMsg = 'Nu s-au putut încărca datele: ' + e.message;
+  }
+  render();
+}
+
+const signOut = async () => { await sb.auth.signOut(); authMsg = ''; authMode = 'login'; boot(); };
+
+async function toggleRsvp(id) {
+  const e = events.find(x => x.id === id), going = !e.user_going;
+  e.user_going = going; e.rsvp_count += going ? 1 : -1; render();
+  const q = sb.from('event_rsvps');
+  const { error } = going ? await q.insert({ event_id: id, user_id: currentUser.id })
+    : await q.delete().eq('event_id', id).eq('user_id', currentUser.id);
+  if (error) { e.user_going = !going; e.rsvp_count += going ? -1 : 1; render(); alert('Nu s-a putut salva participarea.'); }
+}
+
+async function handleAuth(kind, fd) {
+  const email = fd.get('email').trim(), password = fd.get('password');
+  authMsg = '';
+  if (kind === 'login') {
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) { authMsg = authErr(error); return render(); }
+    return boot();
+  }
+  const data = Object.fromEntries(['first_name', 'last_name', 'role', 'phone', 'domain', 'profession', 'current_faculty', 'graduated_faculty']
+    .map(k => [k, (fd.get(k) || '').trim() || null]));
+  data.show_phone = fd.has('show_phone');
+  const { data: res, error } = await sb.auth.signUp({ email, password, options: { data } });
+  if (error) { authMsg = authErr(error); return render(); }
+  if (res.session) return boot();
+  authMode = 'login'; authMsg = 'Cont creat. Confirmă adresa de email, apoi autentifică-te.'; render();
+}
+
+document.addEventListener('submit', async ev => {
+  const form = ev.target.closest('[data-form]');
+  if (!form) return;
+  ev.preventDefault();
+  const fd = new FormData(form), kind = form.dataset.form;
+  if (kind === 'login' || kind === 'signup') return handleAuth(kind, fd);
+  const roles = fd.getAll('aud');
+  let error;
+  if (kind === 'profile') {
+    const upd = Object.fromEntries(PROFILE_FIELDS.map(k => [k, fd.get(k).trim() || null]));
+    upd.show_phone = fd.has('show_phone');
+    ({ error } = await sb.from('profiles').update(upd).eq('id', currentUser.id));
+    if (!error) Object.assign(currentUser, upd);
+  } else if (!roles.length) {
+    return alert('Alege cel puțin o audiență.');
+  } else if (kind === 'event') {
+    const start = new Date(`${fd.get('date')}T${fd.get('hour')}:${fd.get('minute')}`);
+    ({ error } = await sb.from('events').insert({ title: fd.get('title').trim(), description: fd.get('description').trim(),
+      starts_at: start.toISOString(), location: fd.get('location').trim(), target_roles: roles, created_by: currentUser.id }));
+    if (!error) { await loadData(); Object.assign(cal, { y: start.getFullYear(), m: start.getMonth(), sel: dayKey(start) }); }
+  } else {
+    ({ error } = await sb.from('announcements').insert({ title: fd.get('title').trim(), body: fd.get('body').trim(),
+      target_roles: roles, created_by: currentUser.id }));
+    if (!error) await loadData();
+  }
+  if (error) return alert('Nu s-a putut salva: ' + error.message);
+  flash = kind;
+  render();
+});
+
+function render() {
+  document.querySelector('.nav').style.display = view === 'app' ? '' : 'none';
+  if (view !== 'app') {
+    screen.innerHTML = view === 'loading' ? '<p class="muted empty">Se încarcă...</p>' : view === 'auth' ? renderAuth() : renderGate();
+    return;
+  }
+  screen.innerHTML = TABS[state.tab].render();
+  document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+  lucide.createIcons();
+}
+
+document.addEventListener('click', async ev => {
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-auth],[data-signout],[data-recheck]');
+  if (!t) return;
+  if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
+  if (t.dataset.signout !== undefined) return signOut();
+  if (t.dataset.recheck !== undefined) return boot();
+  if (t.dataset.rsvp) return toggleRsvp(t.dataset.rsvp);
+  if (t.dataset.event) {
+    const d = new Date(events.find(x => x.id === t.dataset.event).starts_at);
+    Object.assign(cal, { y: d.getFullYear(), m: d.getMonth(), sel: dayKey(d) });
+    state.tab = 'calendar';
+    return render();
+  }
+  if (t.dataset.pending) {
+    const status = t.dataset.act === 'approve' ? 'approved' : 'rejected';
+    const { error } = await sb.from('profiles').update({ status }).eq('id', t.dataset.pending);
+    if (error) return alert('Nu s-a putut actualiza contul: ' + error.message);
+    pending = pending.filter(p => p.id !== t.dataset.pending);
+    return render();
+  }
+  if (t.dataset.tab) state.tab = t.dataset.tab;
+  if (t.dataset.domain) state.domain = t.dataset.domain;
+  if (t.dataset.filter) state.filter = t.dataset.filter;
+  if (t.dataset.ics) return downloadIcs(events.find(x => x.id === t.dataset.ics));
+  if (t.dataset.day) cal.sel = t.dataset.day;
+  if (t.dataset.month) {
+    const d = new Date(cal.y, cal.m + +t.dataset.month, 1);
+    cal.y = d.getFullYear(); cal.m = d.getMonth();
+  }
+  render();
+});
+
+// Re-randăm doar la căutare, apoi readucem cursorul în câmp.
+document.addEventListener('input', ev => {
+  const id = ev.target.id;
+  if (id !== 'q' && id !== 'aq') return;
+  state[id === 'q' ? 'query' : 'aq'] = ev.target.value;
+  const pos = ev.target.selectionStart;
+  render();
+  const q = document.getElementById(id); q.focus(); q.setSelectionRange(pos, pos);
+});
+
+boot();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
