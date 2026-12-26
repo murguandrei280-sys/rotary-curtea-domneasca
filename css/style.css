@@ -97,11 +97,11 @@ i[data-lucide], svg.lucide { width: 22px; height: 22px; }
 .aud label { display: flex; align-items: center; gap: 6px; }
 .aud input { accent-color: var(--brand-primary); width: 16px; height: 16px; }
 .ok { margin-top: 8px; text-align: center; color: var(--accent-success); font-size: 13px; font-weight: 600; }
-.pend { display: flex; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
+.pend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
 .pend:last-child { border-bottom: 0; }
-.pend > div { flex: 1; min-width: 0; font-size: 14px; }
-.pend p { color: var(--text-secondary); font-size: 12px; }
-.pend .btn-go, .btn-rej { padding: 8px 12px; font-size: 13px; }
+.pend > div { flex: 1 1 100%; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.pend p { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.pend .btn-go, .pend .btn-rej { padding: 7px 11px; font-size: 13px; white-space: nowrap; }
 .btn-rej { border-radius: 999px; border: 1px solid var(--border-subtle); font-weight: 600; }
 .sim { display: block; margin-top: 28px; padding: 12px; border: 1px dashed var(--border-subtle); border-radius: 12px; color: var(--text-secondary); font-size: 12px; }
 .sim select { margin-top: 6px; }
