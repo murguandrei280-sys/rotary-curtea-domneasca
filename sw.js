@@ -1,4 +1,4 @@
-const CACHE = 'rotary-v3';
+const CACHE = 'rotary-v4';
 const FILES = ['./', './index.html', './css/style.css', './js/app.js', './js/supabase.js', './manifest.json'];
 
 self.addEventListener('install', e => {
@@ -19,8 +19,7 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;
     }).catch(() => caches.match(e.request))
   );

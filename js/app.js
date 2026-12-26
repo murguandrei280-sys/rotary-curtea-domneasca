@@ -11,6 +11,8 @@ const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', '
 // Date încărcate din Supabase în loadData().
 let currentUser = null, events = [], announcements = [], alumni = [], pending = [], names = {};
 let editId = null; // id-ul evenimentului editat în Panou Admin
+let editAnId = null; // id-ul anunțului editat în Panou Admin
+const expandedNews = new Set(); // anunțuri extinse cu „Mai mult”
 let view = 'loading'; // loading | auth | pending | rejected | app
 let authMode = 'login', authMsg = '';
 
@@ -79,8 +81,11 @@ function eventRow(e) {
 }
 
 function announcementRow(a) {
-  return `<div class="card"><div><h4>${esc(a.title)}</h4><p>${esc(a.body)}</p></div>
-    ${a.is_pinned ? '<span class="pinned"><i class="pin" data-lucide="pin"></i>Fixat</span>' : ''}</div>`;
+  const long = a.body.length > 140 || a.body.split('\n').length > 3, open = expandedNews.has(a.id);
+  return `<div class="card news-card"><div class="news-head"><h4>${esc(a.title)}</h4>
+    ${a.is_pinned ? '<span class="pinned"><i class="pin" data-lucide="pin"></i>Fixat</span>' : ''}</div>
+    <p class="news-body${long && !open ? ' clamped' : ''}">${esc(a.body)}</p>
+    ${long ? `<button class="news-more" data-expand="${a.id}">${open ? 'Mai puțin' : 'Mai mult'}</button>` : ''}</div>`;
 }
 
 const MONTHS_FULL = ['Ianuarie', 'Februarie', 'Martie', 'Aprilie', 'Mai', 'Iunie', 'Iulie', 'August', 'Septembrie', 'Octombrie', 'Noiembrie', 'Decembrie'];
@@ -232,7 +237,7 @@ function notifs() {
   const now = new Date(), out = [];
   events.filter(visible).forEach(e => {
     const start = new Date(e.starts_at), days = Math.round((startOfDay(start) - startOfDay(now)) / 864e5);
-    if (e.created_at && now - new Date(e.created_at) < 7 * 864e5) out.push({ id: 'new:' + e.id, e, label: 'Eveniment nou', t: new Date(e.created_at) });
+    if (start >= now && e.created_at && now -new Date(e.created_at) < 7 * 864e5) out.push({ id: 'new:' + e.id, e, label: 'Eveniment nou', t: new Date(e.created_at) });
     if (start >= now && days <= 3) out.push({ id: 'soon:' + e.id, e, t: start,
       label: 'În curând · ' + (days === 0 ? 'Azi' : days === 1 ? 'Mâine' : `În ${days} zile`) });
   });
@@ -256,6 +261,7 @@ function renderCont() {
   const u = currentUser, msg = flash; flash = '';
   const ok = k => msg === k ? '<p class="ok">Salvat ✓</p>' : '';
   const ed = events.find(e => e.id === editId), eds = ed && new Date(ed.starts_at);
+  const an = announcements.find(a => a.id === editAnId);
   const v = (k, d = '') => esc(ed ? ed[k] ?? '' : d);
   const admin = !u.is_admin ? '' : `
     <h2>Panou Admin</h2>
@@ -277,16 +283,17 @@ function renderCont() {
         <button class="btn-go" data-edit="${e.id}">Editează</button><button class="btn-rej" data-del="${e.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun eveniment.</p>'}
     </div>
     <form class="panel" data-form="news">
-      <h4>Adaugă anunț nou</h4>
-      <label class="field"><span>Titlu</span><input name="title" required></label>
-      <label class="field"><span>Mesaj</span><textarea name="body" rows="3" required></textarea></label>
-      <span class="lbl">Audiență</span>${audience()}
-      <button class="btn-primary">Publică anunțul</button>${ok('news')}
+      <h4>${an ? 'Editează anunțul' : 'Adaugă anunț nou'}</h4>
+      <label class="field"><span>Titlu</span><input name="title" value="${esc(an?.title ?? '')}" required></label>
+      <label class="field"><span>Mesaj</span><textarea name="body" rows="3" required>${esc(an?.body ?? '')}</textarea></label>
+      <span class="lbl">Audiență</span>${audience(an?.target_roles)}
+      <button class="btn-primary">${an ? 'Salvează modificările' : 'Publică anunțul'}</button>
+      ${an ? '<button type="button" class="btn-secondary" data-canceleditan>Renunță</button>' : ''}${ok('news')}
     </form>
     <div class="panel"><h4>Anunțuri</h4>
       ${[...announcements].sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at)).map(a => `<div class="pend"><div><b>${esc(a.title)}</b>
         ${a.is_pinned ? '<p>Fixat</p>' : ''}</div>
-        <button class="btn-go" data-pin="${a.id}">${a.is_pinned ? 'Anulează fixarea' : 'Fixează'}</button><button class="btn-rej" data-delan="${a.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun anunț.</p>'}
+        <button class="btn-go" data-editan="${a.id}">Editează</button><button class="btn-go" data-pin="${a.id}">${a.is_pinned ? 'Anulează fixarea' : 'Fixează'}</button><button class="btn-rej" data-delan="${a.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun anunț.</p>'}
     </div>
     <div class="panel"><h4>Conturi în așteptarea aprobării</h4>
       ${pending.map(p => `<div class="pend"><div><b>${esc(`${p.first_name || ''} ${p.last_name || ''}`.trim())}</b>
@@ -394,22 +401,29 @@ async function boot() {
   render();
 }
 
-const signOut = async () => { await sb.auth.signOut(); authMsg = ''; authMode = 'login'; boot(); };
+const signOut = async () => {
+  await sb.auth.signOut(); authMsg = ''; authMode = 'login';
+  state.tab = 'acasa'; state.notif = false; editId = null; editAnId = null; expandedNews.clear();
+  boot();
+};
 
 function openEvent(id) {
-  const d = new Date(events.find(x => x.id === id).starts_at);
+  const ev = events.find(x => x.id === id); if (!ev) return;
+  const d = new Date(ev.starts_at);
   Object.assign(cal, { y: d.getFullYear(), m: d.getMonth(), sel: dayKey(d) });
   state.tab = 'calendar';
   render();
 }
 
 async function toggleRsvp(id) {
-  const e = events.find(x => x.id === id), going = !e.user_going;
-  e.user_going = going; e.rsvp_count += going ? 1 : -1; render();
+  const e = events.find(x => x.id === id), going = !e.user_going, prev = e.event_rsvps;
+  e.user_going = going; e.rsvp_count += going ? 1 : -1;
+  e.event_rsvps = going ? [...(prev || []), { user_id: currentUser.id }] : (prev || []).filter(r => r.user_id !== currentUser.id);
+  render();
   const q = sb.from('event_rsvps');
   const { error } = going ? await q.insert({ event_id: id, user_id: currentUser.id })
     : await q.delete().eq('event_id', id).eq('user_id', currentUser.id);
-  if (error) { e.user_going = !going; e.rsvp_count += going ? -1 : 1; render(); alert('Nu s-a putut salva participarea.'); }
+  if (error) { e.user_going = !going; e.rsvp_count += going ? -1 : 1; e.event_rsvps = prev; render(); alert('Nu s-a putut salva participarea.'); }
 }
 
 async function handleAuth(kind, fd) {
@@ -453,9 +467,10 @@ document.addEventListener('submit', async ev => {
     if (!error) editId = null;
     if (!error) { await loadData(); Object.assign(cal, { y: start.getFullYear(), m: start.getMonth(), sel: dayKey(start) }); }
   } else {
-    ({ error } = await sb.from('announcements').insert({ title: fd.get('title').trim(), body: fd.get('body').trim(),
-      target_roles: roles, created_by: currentUser.id }));
-    if (!error) await loadData();
+    const row = { title: fd.get('title').trim(), body: fd.get('body').trim(), target_roles: roles };
+    ({ error } = editAnId ? await sb.from('announcements').update(row).eq('id', editAnId)
+      : await sb.from('announcements').insert({ ...row, created_by: currentUser.id }));
+    if (!error) { editAnId = null; await loadData(); }
   }
   if (error) return alert('Nu s-a putut salva: ' + error.message);
   flash = kind;
@@ -474,7 +489,7 @@ function render() {
 }
 
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck]');
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck]');
   if (!t) return;
   if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
   if (t.dataset.signout !== undefined) return signOut();
@@ -488,8 +503,11 @@ document.addEventListener('click', async ev => {
   }
   if (t.dataset.readall !== undefined) { markRead(notifs().map(n => n.id)); return render(); }
   if (t.dataset.nitem) { markRead([t.dataset.nitem]); state.notif = false; return openEvent(t.dataset.nitem.split(':')[1]); }
-  if (t.dataset.edit) { editId = t.dataset.edit; state.tab = 'cont'; render(); return scrollTo(0, 0); }
+  if (t.dataset.edit) { editId = t.dataset.edit; state.tab = 'cont'; render(); return document.querySelector('[data-form="event"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if (t.dataset.editan) { editAnId = t.dataset.editan; state.tab = 'cont'; render(); return document.querySelector('[data-form="news"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if (t.dataset.expand) { const id = t.dataset.expand; expandedNews.has(id) ? expandedNews.delete(id) : expandedNews.add(id); return render(); }
   if (t.dataset.canceledit !== undefined) { editId = null; return render(); }
+  if (t.dataset.canceleditan !== undefined) { editAnId = null; return render(); }
   if (t.dataset.del || t.dataset.delan || t.dataset.pin) {
     const q = t.dataset.pin ? sb.from('announcements').update({ is_pinned: !announcements.find(a => a.id === t.dataset.pin).is_pinned }).eq('id', t.dataset.pin)
       : (t.dataset.del ? sb.from('events') : sb.from('announcements')).delete().eq('id', t.dataset.del || t.dataset.delan);
@@ -497,6 +515,7 @@ document.addEventListener('click', async ev => {
     const { error } = await q;
     if (error) return alert('Nu s-a putut efectua acțiunea: ' + error.message);
     if (t.dataset.del === editId) editId = null;
+    if (t.dataset.delan === editAnId) editAnId = null;
     await loadData();
     return render();
   }

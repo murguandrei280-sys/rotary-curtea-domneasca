@@ -125,7 +125,7 @@ i[data-lucide], svg.lucide { width: 22px; height: 22px; }
 .detail { margin-top: 16px; padding: 16px; background: var(--bg-surface); border-radius: 18px; box-shadow: 0 1px 3px rgba(17,24,39,.06); }
 .detail h4 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 .detail p { color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
-.detail .desc { color: var(--text-primary); margin: 8px 0; }
+.detail .desc { color: var(--text-primary); margin: 8px 0; white-space: pre-line; }
 .btn-primary, .btn-secondary { display: block; width: 100%; margin-top: 12px; padding: 13px; border-radius: 12px; font-weight: 600; font-size: 14px; }
 .btn-primary { background: var(--brand-primary); color: #fff; margin-top: 16px; }
 .btn-primary.going { background: var(--accent-whatsapp-bg); color: var(--accent-success); }
@@ -146,4 +146,11 @@ i[data-lucide], svg.lucide { width: 22px; height: 22px; }
 .sheet .btn-secondary { margin-bottom: 12px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #DC2626; flex: none; }
 .adm { margin-top: 10px; }
-.adm .btn-rej { padding: 10px; background: #fff; }
+.adm .btn-rej { width: 100%; margin-top: 12px; padding: 13px; border-radius: 12px; color: #DC2626; border-color: #FECACA; background: #fff; }
+
+/* Anunțuri */
+.news-card { flex-direction: column; align-items: stretch; gap: 6px; }
+.news-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.news-body { white-space: pre-line; line-height: 1.55; }
+.news-body.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.news-more { align-self: flex-start; color: var(--brand-primary); font-weight: 600; font-size: 13px; }
