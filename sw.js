@@ -1,8 +1,8 @@
-const CACHE = 'rotary-v5';
-const FILES = ['./', './index.html', './css/style.css', './js/app.js', './js/supabase.js', './manifest.json'];
+const CACHE = 'rotary-v6';
+const FILES = ['./', './index.html', './css/style.css?v=5', './js/app.js', './js/supabase.js', './manifest.json'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 
@@ -15,10 +15,9 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  // Doar fișierele statice ale aplicației; Supabase și restul merg direct în rețea.
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(e.request, { cache: 'no-cache' }).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;
     }).catch(() => caches.match(e.request))
