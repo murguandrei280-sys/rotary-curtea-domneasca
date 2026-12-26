@@ -4,16 +4,17 @@ const TABS = {
   alumni: { render: renderAlumni },
   cont: { render: renderCont }
 };
-const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți' };
+const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți', mq: '' };
 const screen = document.getElementById('screen');
 const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', 'Oct', 'Noi', 'Dec'];
 
 // Date încărcate din Supabase în loadData().
-let currentUser = null, events = [], announcements = [], alumni = [], pending = [], names = {};
+let currentUser = null, events = [], announcements = [], alumni = [], pending = [], names = {}, members = [];
+let recovery = RECOVERY_URL, pushOn = false;
 let editId = null; // id-ul evenimentului editat în Panou Admin
 let editAnId = null; // id-ul anunțului editat în Panou Admin
 const expandedNews = new Set(); // anunțuri extinse cu „Mai mult”
-let view = 'loading'; // loading | auth | pending | rejected | app
+let view = 'loading'; // loading | auth | reset | pending | rejected | app
 let authMode = 'login', authMsg = '';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -137,7 +138,7 @@ function eventDetail(e) {
   return `
     <div class="detail">
       <h4>${esc(e.title)}</h4>
-      <p>${d.getDate()} ${MONTHS[d.getMonth()]} · ${fmtTime(d)} · ${esc(e.location)}</p>
+      <p>${d.getDate()} ${MONTHS[d.getMonth()]} · ${fmtTime(d)} · <a class="loc-link" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(e.location ?? '')}" target="_blank" rel="noopener">${esc(e.location)} ↗</a></p>
       <p class="desc">${esc(e.description)}</p>
       <p>Destinat: ${e.target_roles.map(r => ROLE_LABEL[r]).join(', ')}</p>
       <p class="count"><b>${e.rsvp_count} ${e.rsvp_count === 1 ? 'participant' : 'participanți'}</b></p>
@@ -228,6 +229,49 @@ const audience = (roles = Object.keys(ROLE_LABEL)) => `<div class="aud">${Object
   `<label><input type="checkbox" name="aud" value="${r}" ${roles.includes(r) ? 'checked' : ''}> ${l}</label>`).join('')}</div>`;
 const p2 = n => String(n).padStart(2, '0');
 
+// ---- Push ----
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const urlBase64ToUint8Array = b64 => {
+  const raw = atob((b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+};
+const pushSub = async () => (await navigator.serviceWorker.ready).pushManager.getSubscription();
+
+async function refreshPush() {
+  if (!pushSupported) return;
+  const on = !!(await pushSub());
+  if (on !== pushOn) { pushOn = on; if (view === 'app') render(); }
+}
+
+async function enablePush() {
+  try {
+    if (await Notification.requestPermission() !== 'granted') return alert('Notificările sunt blocate în setările browserului.');
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription()
+      || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY) });
+    const { endpoint, keys } = sub.toJSON();
+    const { error } = await sb.from('push_subscriptions')
+      .upsert({ user_id: currentUser.id, endpoint, p256dh: keys.p256dh, auth: keys.auth }, { onConflict: 'user_id,endpoint' });
+    if (error) throw error;
+    pushOn = true;
+  } catch (e) { alert('Nu s-au putut activa notificările: ' + e.message); }
+  render();
+}
+
+async function dropPush() {
+  const sub = pushSupported && await pushSub();
+  if (!sub) return;
+  await sb.from('push_subscriptions').delete().eq('user_id', currentUser.id).eq('endpoint', sub.endpoint);
+  await sub.unsubscribe();
+}
+
+const sendPush = body => sb.functions.invoke('send-push', { body })
+  .then(r => r.error && console.warn('send-push:', r.error), e => console.warn('send-push:', e));
+
+const pushBtn = () => pushSupported
+  ? `<button class="btn-secondary" data-push>${pushOn ? 'Notificări pe telefon active ✓ (Dezactivează)' : 'Activează notificările pe telefon'}</button>`
+  : /iphone|ipad|ipod/i.test(navigator.userAgent) ? '<p class="muted push-help">Pe iPhone, adaugă aplicația pe ecranul principal (Share → Add to Home Screen) pentru notificări.</p>' : '';
+
 // ---- Notificări ----
 const READ_KEY = 'rotary-read-notifs';
 const readSet = () => new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]'));
@@ -250,6 +294,7 @@ function renderNotifs() {
   const r = readSet(), list = notifs();
   return `<div class="overlay" data-close><div class="sheet">
     <div class="sheet-head"><h3>Notificări</h3><button data-close aria-label="Închide"><i data-lucide="x"></i></button></div>
+    ${pushBtn()}
     ${list.length ? `<button class="btn-secondary" data-readall>Marchează toate ca citite</button>` : ''}
     ${list.map(n => `<div class="card ${r.has(n.id) ? 'read' : ''}" data-nitem="${n.id}"><div><h4>${esc(n.e.title)}</h4>
       <p>${n.label} · ${n.e.starts_at ? new Date(n.e.starts_at).getDate() + ' ' + MONTHS[new Date(n.e.starts_at).getMonth()] : ''}</p></div>
@@ -287,6 +332,7 @@ function renderCont() {
       <label class="field"><span>Titlu</span><input name="title" value="${esc(an?.title ?? '')}" required></label>
       <label class="field"><span>Mesaj</span><textarea name="body" rows="3" required>${esc(an?.body ?? '')}</textarea></label>
       <span class="lbl">Audiență</span>${audience(an?.target_roles)}
+      ${an ? '' : '<label class="switch"><span>Trimite notificare pe telefon</span><input type="checkbox" name="push"></label>'}
       <button class="btn-primary">${an ? 'Salvează modificările' : 'Publică anunțul'}</button>
       ${an ? '<button type="button" class="btn-secondary" data-canceleditan>Renunță</button>' : ''}${ok('news')}
     </form>
@@ -300,6 +346,14 @@ function renderCont() {
         <p>${esc(p.email)}</p><p>${esc([ROLE_ONE[p.role], p.profession, p.graduated_faculty || p.current_faculty].filter(Boolean).join(' · '))}</p></div>
         <button class="btn-go" data-pending="${p.id}" data-act="approve">Aprobă</button>
         <button class="btn-rej" data-pending="${p.id}" data-act="reject">Respinge</button></div>`).join('') || '<p class="muted">Niciun cont în așteptare.</p>'}
+    </div>
+    <div class="panel"><h4>Membri și roluri</h4>
+      <label class="search"><i data-lucide="search"></i>
+        <input id="mq" type="search" placeholder="Caută membru..." value="${esc(state.mq)}"></label>
+      ${members.filter(m => matches(state.mq.trim().toLowerCase(), m.first_name, m.last_name, m.email)).map(m => `<div class="pend"><div><b>${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</b>
+        <p>${esc(m.email)}</p></div>
+        <select data-role="${m.id}" aria-label="Rol">${Object.entries(ROLE_ONE).map(([k, l]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="btn-go" data-admin="${m.id}" ${m.id === currentUser.id ? 'disabled' : ''}>${m.is_admin ? 'Admin ✓' : 'Fă Admin'}</button></div>`).join('') || '<p class="muted">Niciun membru.</p>'}
     </div>`;
   return `
     <h1>Cont</h1>
@@ -318,6 +372,7 @@ function renderCont() {
       ${field('current_faculty', 'Facultate actuală')}${field('graduated_faculty', 'Facultate absolvită')}
       <button class="btn-primary">Salvează</button>${ok('profile')}
     </form>
+    ${pushBtn()}
     ${admin}
     <button class="btn-secondary" data-signout style="margin-top:28px">Deconectează-te</button>`;
 }
@@ -333,6 +388,21 @@ const authField = (name, label, type = 'text', req = true) =>
   `<label class="field"><span>${label}</span><input name="${name}" type="${type}" ${req ? 'required' : ''}></label>`;
 
 function renderAuth() {
+  if (view === 'reset') return `
+    <h1 style="text-align:center;margin-top:24px">Parolă nouă</h1>
+    <form class="panel" data-form="reset">
+      <label class="field"><span>Parolă nouă</span><input name="password" type="password" minlength="6" required></label>
+      <label class="field"><span>Confirmă parola</span><input name="confirm" type="password" minlength="6" required></label>
+      <button class="btn-primary">Salvează parola</button>
+    </form>`;
+  if (authMode === 'forgot') return `
+    <h1 style="text-align:center;margin-top:24px">Resetare parolă</h1>
+    <form class="panel" data-form="forgot">
+      ${authField('email', 'Email', 'email')}
+      <button class="btn-primary">Trimite linkul de resetare</button>
+      ${authMsg ? `<p class="muted" style="margin-top:10px;text-align:center">${esc(authMsg)}</p>` : ''}
+      <button type="button" class="link-btn" data-auth="login">Înapoi la autentificare</button>
+    </form>`;
   const login = authMode === 'login';
   const toggle = [['login', 'Autentificare'], ['signup', 'Înregistrare']]
     .map(([k, l]) => `<button class="chip ${authMode === k ? 'active' : ''}" data-auth="${k}">${l}</button>`).join('');
@@ -352,6 +422,7 @@ function renderAuth() {
       <label class="field"><span>Parolă</span><input name="password" type="password" minlength="6" required></label>
       ${signup}
       <button class="btn-primary">${login ? 'Intră în cont' : 'Creează cont'}</button>
+      ${login ? '<button type="button" class="link-btn" data-auth="forgot">Ai uitat parola?</button>' : ''}
       ${authMsg ? `<p class="muted" style="margin-top:10px;text-align:center">${esc(authMsg)}</p>` : ''}
     </form>`;
 }
@@ -378,13 +449,14 @@ async function loadData() {
     sb.from('announcements').select('*'),
     sb.from('alumni_directory').select('*'),
     me.is_admin ? sb.from('profiles').select('*').eq('status', 'pending') : { data: [] },
-    me.is_admin ? sb.from('profiles').select('id, first_name, last_name') : { data: [] }
+    me.is_admin ? sb.from('profiles').select('id, first_name, last_name, email, role, is_admin').eq('status', 'approved') : { data: [] }
   ]);
   const bad = [ev, an, al, pe].find(r => r.error);
   if (bad) throw bad.error;
   events = ev.data.map(e => ({ ...e, rsvp_count: e.event_rsvps.length, user_going: e.event_rsvps.some(r => r.user_id === me.id) }));
   announcements = an.data; alumni = al.data; pending = pe.data;
-  names = Object.fromEntries((nm.data || []).map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()])); // lipsa accesului nu blochează aplicația
+  members = nm.data || [];
+  names = Object.fromEntries(members.map(p => [p.id, `${p.first_name || ''} ${p.last_name || ''}`.trim()])); // lipsa accesului nu blochează aplicația
   view = 'app';
   initCal();
 }
@@ -394,7 +466,13 @@ async function boot() {
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (!session) view = 'auth';
-    else { currentUser = { id: session.user.id }; await loadData(); }
+    else if (recovery) view = 'reset';
+    else {
+      currentUser = { id: session.user.id }; await loadData();
+      refreshPush().catch(() => {});
+      const evId = new URLSearchParams(location.search).get('event');
+      if (evId && view === 'app') { history.replaceState(null, '', location.pathname); openEvent(evId); }
+    }
   } catch (e) {
     view = 'auth'; authMsg = 'Nu s-au putut încărca datele: ' + e.message;
   }
@@ -402,6 +480,7 @@ async function boot() {
 }
 
 const signOut = async () => {
+  await dropPush().catch(e => console.warn('push:', e)); pushOn = false;
   await sb.auth.signOut(); authMsg = ''; authMode = 'login';
   state.tab = 'acasa'; state.notif = false; editId = null; editAnId = null; expandedNews.clear();
   boot();
@@ -449,6 +528,20 @@ document.addEventListener('submit', async ev => {
   ev.preventDefault();
   const fd = new FormData(form), kind = form.dataset.form;
   if (kind === 'login' || kind === 'signup') return handleAuth(kind, fd);
+  if (kind === 'forgot') {
+    const { error } = await sb.auth.resetPasswordForEmail(fd.get('email').trim(), { redirectTo: location.origin + location.pathname });
+    authMsg = error ? authErr(error) : 'Ți-am trimis un email cu linkul de resetare a parolei.';
+    return render();
+  }
+  if (kind === 'reset') {
+    const password = fd.get('password');
+    if (password !== fd.get('confirm')) return alert('Parolele nu coincid.');
+    const { error } = await sb.auth.updateUser({ password });
+    if (error) return alert(authErr(error));
+    recovery = false; history.replaceState(null, '', location.pathname);
+    await boot();
+    return alert('Parola a fost actualizată.');
+  }
   const roles = fd.getAll('aud');
   let error;
   if (kind === 'profile') {
@@ -462,14 +555,17 @@ document.addEventListener('submit', async ev => {
     const start = new Date(`${fd.get('date')}T${fd.get('hour')}:${fd.get('minute')}`);
     const row = { title: fd.get('title').trim(), description: fd.get('description').trim(),
       starts_at: start.toISOString(), location: fd.get('location').trim(), target_roles: roles };
-    ({ error } = editId ? await sb.from('events').update(row).eq('id', editId)
-      : await sb.from('events').insert({ ...row, created_by: currentUser.id }));
+    let inserted;
+    if (editId) ({ error } = await sb.from('events').update(row).eq('id', editId));
+    else ({ error, data: inserted } = await sb.from('events').insert({ ...row, created_by: currentUser.id }).select('id').single());
+    if (!error && inserted) sendPush({ title: 'Eveniment nou: ' + row.title, body: `${start.getDate()} ${MONTHS[start.getMonth()]}, ${fmtTime(start)} · ${row.location}`, target_roles: roles, event_id: inserted.id });
     if (!error) editId = null;
     if (!error) { await loadData(); Object.assign(cal, { y: start.getFullYear(), m: start.getMonth(), sel: dayKey(start) }); }
   } else {
     const row = { title: fd.get('title').trim(), body: fd.get('body').trim(), target_roles: roles };
     ({ error } = editAnId ? await sb.from('announcements').update(row).eq('id', editAnId)
       : await sb.from('announcements').insert({ ...row, created_by: currentUser.id }));
+    if (!error && !editAnId && fd.has('push')) sendPush({ title: 'Anunț: ' + row.title, body: row.body.slice(0, 140), target_roles: roles });
     if (!error) { editAnId = null; await loadData(); }
   }
   if (error) return alert('Nu s-a putut salva: ' + error.message);
@@ -480,7 +576,7 @@ document.addEventListener('submit', async ev => {
 function render() {
   document.querySelector('.nav').style.display = view === 'app' ? '' : 'none';
   if (view !== 'app') {
-    screen.innerHTML = view === 'loading' ? '<p class="muted empty">Se încarcă...</p>' : view === 'auth' ? renderAuth() : renderGate();
+    screen.innerHTML = view === 'loading' ? '<p class="muted empty">Se încarcă...</p>' : view === 'auth' || view === 'reset' ? renderAuth() : renderGate();
     return;
   }
   screen.innerHTML = TABS[state.tab].render() + (state.notif ? renderNotifs() : '');
@@ -489,11 +585,22 @@ function render() {
 }
 
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck]');
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck],[data-push],[data-admin]');
   if (!t) return;
   if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
   if (t.dataset.signout !== undefined) return signOut();
   if (t.dataset.recheck !== undefined) return boot();
+  if (t.dataset.push !== undefined) {
+    if (pushOn) { await dropPush().catch(e => alert('Eroare: ' + e.message)); pushOn = false; return render(); }
+    return enablePush();
+  }
+  if (t.dataset.admin) {
+    const m = members.find(x => x.id === t.dataset.admin);
+    if (m.id === currentUser.id) return;
+    const { error } = await sb.from('profiles').update({ is_admin: !m.is_admin }).eq('id', m.id);
+    if (error) return alert('Nu s-a putut actualiza: ' + error.message);
+    m.is_admin = !m.is_admin; return render();
+  }
   if (t.dataset.rsvp) return toggleRsvp(t.dataset.rsvp);
   if (t.dataset.event) return openEvent(t.dataset.event);
   if (t.dataset.notif !== undefined) { state.notif = true; return render(); }
@@ -538,16 +645,28 @@ document.addEventListener('click', async ev => {
   render();
 });
 
+document.addEventListener('change', async ev => {
+  const id = ev.target.dataset.role;
+  if (!id) return;
+  const m = members.find(x => x.id === id), role = ev.target.value;
+  const { error } = await sb.from('profiles').update({ role }).eq('id', id);
+  if (error) { alert('Nu s-a putut schimba rolul: ' + error.message); return render(); }
+  m.role = role;
+  if (id === currentUser.id) currentUser.role = role;
+});
+
 // Re-randăm doar la căutare, apoi readucem cursorul în câmp.
 document.addEventListener('input', ev => {
   const id = ev.target.id;
-  if (id !== 'q' && id !== 'aq') return;
-  state[id === 'q' ? 'query' : 'aq'] = ev.target.value;
+  const key = { q: 'query', aq: 'aq', mq: 'mq' }[id];
+  if (!key) return;
+  state[key] = ev.target.value;
   const pos = ev.target.selectionStart;
   render();
   const q = document.getElementById(id); q.focus(); q.setSelectionRange(pos, pos);
 });
 
+sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') { recovery = true; view = 'reset'; render(); } });
 boot();
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });

@@ -154,3 +154,10 @@ i[data-lucide], svg.lucide { width: 22px; height: 22px; }
 .news-body { white-space: pre-line; line-height: 1.55; }
 .news-body.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .news-more { align-self: flex-start; color: var(--brand-primary); font-weight: 600; font-size: 13px; }
+
+.loc-link { color: var(--brand-primary); text-decoration: underline; }
+.pend select { padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-surface); font: inherit; font-size: 13px; }
+.btn-go:disabled { opacity: .5; }
+.link-btn { display: block; margin: 12px auto 0; color: var(--brand-primary); text-decoration: underline; font-size: 13px; }
+.push-help { margin: 10px 0; font-size: 13px; }
+.sheet .btn-secondary, .profile + .panel + .btn-secondary { margin-bottom: 10px; }
