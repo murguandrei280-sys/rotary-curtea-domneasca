@@ -1,5 +1,5 @@
-const CACHE = 'rotary-v8';
-const FILES = ['./', './index.html', './css/style.css?v=7', './js/app.js?v=7', './js/supabase.js?v=7', './manifest.json'];
+const CACHE = 'rotary-v9';
+const FILES = ['./', './index.html', './css/style.css?v=8', './js/app.js?v=8', './js/supabase.js?v=8', './manifest.json'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
@@ -25,7 +25,9 @@ self.addEventListener('fetch', e => {
 });
 
 self.addEventListener('push', e => {
-  const { title, body, eventId } = e.data ? e.data.json() : {};
+  let p = {};
+  try { p = e.data ? e.data.json() : {}; } catch { p = { body: e.data.text() }; }
+  const { title, body, eventId } = p;
   e.waitUntil(self.registration.showNotification(title || 'Rotary Iași Curtea Domnească', {
     body, icon: './icons/icon-192.png', badge: './icons/icon-192.png', vibrate: [200, 100, 200], data: { eventId }
   }));
@@ -34,8 +36,9 @@ self.addEventListener('push', e => {
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const id = e.notification.data?.eventId, url = id ? `./?event=${encodeURIComponent(id)}` : './';
+  const absUrl = new URL(url, self.registration.scope).href;
   e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
     const c = list[0];
-    return c ? c.navigate(url).then(w => w && w.focus()) : clients.openWindow(url);
+    return c && c.navigate ? c.navigate(absUrl).then(w => w && w.focus()).catch(() => clients.openWindow(absUrl)) : clients.openWindow(absUrl);
   }));
 });

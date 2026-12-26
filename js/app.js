@@ -4,7 +4,7 @@ const TABS = {
   alumni: { render: renderAlumni },
   cont: { render: renderCont }
 };
-const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți', mq: '', dirRole: 'alumni' };
+const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți', mq: '', dirRole: 'alumni', rsvpEvent: null };
 const screen = document.getElementById('screen');
 const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', 'Oct', 'Noi', 'Dec'];
 
@@ -54,7 +54,7 @@ function renderHome() {
     <div class="chips">${chips}</div>`;
 
   if (showEv && evs.length) {
-    html += heroCard(evs[0]) + `<h2>Următoarele</h2>` + evs.slice(1, 5).map(eventRow).join('');
+    html += heroCard(evs[0]) + (evs.length > 1 ? `<h2>Următoarele</h2>` : '') + evs.slice(1, 5).map(eventRow).join('');
   }
   if (showAn && news.length) html += `<h2>Anunțuri</h2>` + news.map(announcementRow).join('');
   if (!(showEv && evs.length) && !(showAn && news.length)) html += `<p class="muted empty">Niciun rezultat.</p>`;
@@ -65,7 +65,7 @@ function heroCard(e) {
   const d = new Date(e.starts_at);
   return `
     <section class="hero">
-      <div class="hero-head">
+      <div class="hero-head" data-event="${e.id}">
         <div class="notch"><div class="date-badge"><b>${d.getDate()}</b><span>${MONTHS[d.getMonth()]}</span></div></div>
         <div><p>Cel mai apropiat eveniment</p><h3>${esc(e.title)}</h3><p>${fmtTime(d)} · ${esc(e.location)}</p></div>
       </div>
@@ -144,7 +144,8 @@ function eventDetail(e) {
       <p class="desc">${esc(e.description)}</p>
       <p>Destinat: ${e.target_roles.map(r => ROLE_LABEL[r]).join(', ')}</p>
       <p class="count"><b>${e.rsvp_count} ${e.rsvp_count === 1 ? 'participant' : 'participanți'}</b></p>
-      ${currentUser.is_admin && e.rsvp_count ? `<p>Vin: ${esc(e.event_rsvps.map(r => names[r.user_id] || 'Necunoscut').join(', '))}</p>` : ''}
+      ${currentUser.is_admin && e.rsvp_count ? `<p>Vin: ${esc(e.event_rsvps.slice(0, 3).map(r => names[r.user_id] || 'Necunoscut').join(', '))}${e.rsvp_count > 3 ? ` și încă ${e.rsvp_count - 3}` : ''}</p>`
+        + (e.rsvp_count > 3 ? `<button class="news-more" data-rsvplist="${e.id}">Afișează toți participanții</button>` : '') : ''}
       <button class="btn-primary ${e.user_going ? 'going' : ''}" data-rsvp="${e.id}">${e.user_going ? 'Participi ✓' : 'Particip la eveniment'}</button>
       <div class="row2">
         <a class="btn-secondary" href="${gcalUrl(e)}" target="_blank" rel="noopener">Google Calendar</a>
@@ -206,8 +207,9 @@ function alumniCard(a, i) {
   const name = `${fn} ${ln}`.trim();
   const color = AVATAR_COLORS[(fn.length + ln.length) % AVATAR_COLORS.length];
   const msg = encodeURIComponent(`Bună ${fn}, te contactez din aplicația Rotary Iași Curtea Domnească.`);
+  const waPhone = raw => { const d = raw.replace(/\D/g, '').replace(/^00/, ''); return /^0\d{9}$/.test(d) ? '4' + d : d; };
   const wa = a.show_phone && a.phone
-    ? `<a class="btn-wa" href="https://wa.me/${a.phone.replace(/\D/g, '')}?text=${msg}" target="_blank" rel="noopener">Scrie pe WhatsApp</a>` : '';
+    ? `<a class="btn-wa" href="https://wa.me/${waPhone(a.phone)}?text=${msg}" target="_blank" rel="noopener">Scrie pe WhatsApp</a>` : '';
   return `
     <div class="alumni-card">
       <div class="alumni-head">
@@ -307,6 +309,18 @@ function renderNotifs() {
   </div></div>`;
 }
 
+function renderRsvpList() {
+  const ev = events.find(x => x.id === state.rsvpEvent);
+  if (!ev) return '';
+  const role = id => ROLE_ONE[members.find(m => m.id === id)?.role];
+  const list = ev.event_rsvps.map(r => ({ n: names[r.user_id] || 'Necunoscut', role: role(r.user_id) }))
+    .sort((a, b) => a.n.localeCompare(b.n, 'ro'));
+  return `<div class="overlay" data-close><div class="sheet">
+    <div class="sheet-head"><h3>Participanți (${ev.rsvp_count})</h3><button data-close aria-label="Închide"><i data-lucide="x"></i></button></div>
+    ${list.map(p => `<div class="card"><h4>${esc(p.n)}</h4>${p.role ? `<span class="badge-alumni">${p.role}</span>` : ''}</div>`).join('')}
+  </div></div>`;
+}
+
 function renderCont() {
   const u = currentUser, msg = flash; flash = '';
   const ok = k => msg === k ? '<p class="ok">Salvat ✓</p>' : '';
@@ -368,14 +382,14 @@ function renderCont() {
       ${memShown.map(m => `<div class="pend"><div><b>${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</b>
         <p>${esc(m.email)}</p></div>
         <select data-role="${m.id}" aria-label="Rol">${Object.entries(ROLE_ONE).map(([k, l]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <button class="btn-go" data-admin="${m.id}" ${m.id === currentUser.id ? 'disabled' : ''}>${m.is_admin ? 'Admin ✓' : 'Fă Admin'}</button></div>`).join('') || '<p class="muted">Niciun membru.</p>'}
+        <button class="btn-go ${m.is_admin ? 'going' : ''}" data-admin="${m.id}" ${m.id === currentUser.id ? 'disabled' : ''}>${m.is_admin ? 'Admin ✓' : 'Fă Admin'}</button></div>`).join('') || '<p class="muted">Niciun membru.</p>'}
       ${!mqv && mem.length > 5 ? `<button class="link-btn" data-toggle="members">${showAllMembers ? 'Restrânge lista' : `Arată toți (${mem.length})`}</button>` : ''}
     </div>`;
   return `
     <h1>Cont</h1>
     <section class="profile">
-      <div class="avatar big">${esc((u.first_name[0] || '') + (u.last_name[0] || ''))}</div>
-      <div><h3>${esc(u.first_name + ' ' + u.last_name)}</h3>
+      <div class="avatar big">${esc(((u.first_name || '')[0] || '') + ((u.last_name || '')[0] || ''))}</div>
+      <div><h3>${esc((u.first_name || '') + ' ' + (u.last_name || ''))}</h3>
         <span class="badge-alumni">${ROLE_ONE[u.role]}</span>${u.is_admin ? ' <span class="badge-admin">Admin</span>' : ''}
         <p>${esc(u.email)}</p></div>
     </section>
@@ -498,7 +512,8 @@ async function boot() {
 const signOut = async () => {
   await dropPush().catch(e => console.warn('push:', e)); pushOn = false;
   await sb.auth.signOut(); authMsg = ''; authMode = 'login';
-  state.tab = 'acasa'; state.notif = false; editId = null; editAnId = null; expandedNews.clear();
+  state.tab = 'acasa'; state.notif = false; state.rsvpEvent = null; state.query = ''; state.aq = ''; state.mq = ''; state.filter = 'toate'; state.domain = 'Toți'; state.dirRole = 'alumni';
+  showPastEvents = false; showOldNews = false; showAllMembers = false; editId = null; editAnId = null; expandedNews.clear();
   boot();
 };
 
@@ -564,7 +579,7 @@ document.addEventListener('submit', async ev => {
     const upd = Object.fromEntries(PROFILE_FIELDS.map(k => [k, fd.get(k).trim() || null]));
     upd.show_phone = fd.has('show_phone');
     ({ error } = await sb.from('profiles').update(upd).eq('id', currentUser.id));
-    if (!error) Object.assign(currentUser, upd);
+    if (!error) { Object.assign(currentUser, upd); await loadData(); }
   } else if (!roles.length) {
     return alert('Alege cel puțin o audiență.');
   } else if (kind === 'event') {
@@ -595,13 +610,13 @@ function render() {
     screen.innerHTML = view === 'loading' ? '<p class="muted empty">Se încarcă...</p>' : view === 'auth' || view === 'reset' ? renderAuth() : renderGate();
     return;
   }
-  screen.innerHTML = TABS[state.tab].render() + (state.notif ? renderNotifs() : '');
+  screen.innerHTML = TABS[state.tab].render() + (state.notif ? renderNotifs() : '') + (state.rsvpEvent ? renderRsvpList() : '');
   document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
   lucide.createIcons();
 }
 
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck],[data-push],[data-admin],[data-toggle],[data-dir]');
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck],[data-push],[data-admin],[data-toggle],[data-dir],[data-rsvplist]');
   if (!t) return;
   if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
   if (t.dataset.signout !== undefined) return signOut();
@@ -622,13 +637,14 @@ document.addEventListener('click', async ev => {
     if (k === 'past') showPastEvents = !showPastEvents; else if (k === 'old') showOldNews = !showOldNews; else showAllMembers = !showAllMembers;
     return render();
   }
+  if (t.dataset.rsvplist) { state.rsvpEvent = t.dataset.rsvplist; return render(); }
   if (t.dataset.dir) { state.dirRole = t.dataset.dir; state.domain = 'Toți'; return render(); }
   if (t.dataset.rsvp) return toggleRsvp(t.dataset.rsvp);
   if (t.dataset.event) return openEvent(t.dataset.event);
   if (t.dataset.notif !== undefined) { state.notif = true; return render(); }
   if (t.dataset.close !== undefined) {
     if (ev.target.closest('.sheet') && !ev.target.closest('.sheet-head button')) return; // click în interiorul foii
-    state.notif = false; return render();
+    state.notif = false; state.rsvpEvent = null; return render();
   }
   if (t.dataset.readall !== undefined) { markRead(notifs().map(n => n.id)); return render(); }
   if (t.dataset.nitem) { markRead([t.dataset.nitem]); state.notif = false; return openEvent(t.dataset.nitem.split(':')[1]); }
@@ -653,6 +669,7 @@ document.addEventListener('click', async ev => {
     const { error } = await sb.from('profiles').update({ status }).eq('id', t.dataset.pending);
     if (error) return alert('Nu s-a putut actualiza contul: ' + error.message);
     pending = pending.filter(p => p.id !== t.dataset.pending);
+    if (status === 'approved') await loadData();
     return render();
   }
   if (t.dataset.tab) state.tab = t.dataset.tab;
@@ -674,7 +691,9 @@ document.addEventListener('change', async ev => {
   const { error } = await sb.from('profiles').update({ role }).eq('id', id);
   if (error) { alert('Nu s-a putut schimba rolul: ' + error.message); return render(); }
   m.role = role;
+  const d = alumni.find(x => x.id === id); if (d) d.role = role;
   if (id === currentUser.id) currentUser.role = role;
+  render();
 });
 
 // Re-randăm doar la căutare, apoi readucem cursorul în câmp.
