@@ -4,7 +4,7 @@ const TABS = {
   alumni: { render: renderAlumni },
   cont: { render: renderCont }
 };
-const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți', mq: '' };
+const state = { tab: 'acasa', filter: 'toate', query: '', aq: '', domain: 'Toți', mq: '', dirRole: 'alumni' };
 const screen = document.getElementById('screen');
 const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', 'Oct', 'Noi', 'Dec'];
 
@@ -12,6 +12,7 @@ const MONTHS = ['Ian', 'Feb', 'Mar', 'Apr', 'Mai', 'Iun', 'Iul', 'Aug', 'Sep', '
 let currentUser = null, events = [], announcements = [], alumni = [], pending = [], names = {}, members = [];
 let recovery = RECOVERY_URL, pushOn = false;
 let editId = null; // id-ul evenimentului editat în Panou Admin
+let showPastEvents = false, showOldNews = false, showAllMembers = false;
 let editAnId = null; // id-ul anunțului editat în Panou Admin
 const expandedNews = new Set(); // anunțuri extinse cu „Mai mult”
 let view = 'loading'; // loading | auth | reset | pending | rejected | app
@@ -21,6 +22,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const forMe = item => (item.target_roles || []).includes(currentUser.role);
 const fmtTime = d => d.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', hour12: false });
 const visible = e => currentUser.is_admin || forMe(e);
+const isActiveNews = a => a.is_pinned || Date.now() - new Date(a.created_at) <= 14 * 864e5;
 const dayKey = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 const ROLE_LABEL = { membru: 'Membri', alumni: 'Alumni', bursier: 'Bursieri' };
 
@@ -35,7 +37,7 @@ function renderHome() {
     .filter(e => visible(e) && new Date(e.starts_at) >= now && matches(q, e.title, e.description, e.location))
     .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
   const news = announcements
-    .filter(a => visible(a) && matches(q, a.title, a.body))
+    .filter(a => visible(a) && isActiveNews(a) && matches(q, a.title, a.body))
     .sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at));
   const showEv = state.filter !== 'anunturi', showAn = state.filter !== 'evenimente';
 
@@ -184,12 +186,15 @@ const AVATAR_COLORS = ['#17458F', '#1E5BB8', '#15803D', '#9A5B06', '#7C3AED', '#
 
 function renderAlumni() {
   const q = state.aq.trim().toLowerCase();
-  const domains = ['Toți', ...new Set(alumni.map(a => a.domain).filter(Boolean))];
-  const list = alumni.filter(a =>
+  const cat = alumni.filter(a => a.role === state.dirRole);
+  const domains = ['Toți', ...new Set(cat.map(a => a.domain).filter(Boolean))];
+  const list = cat.filter(a =>
     (state.domain === 'Toți' || a.domain === state.domain) &&
-    matches(q, a.first_name, a.last_name, a.domain, a.profession, a.graduated_faculty));
+    matches(q, a.first_name, a.last_name, a.domain, a.profession, a.current_faculty, a.graduated_faculty));
   return `
-    <h1>Director Alumni</h1><p class="muted" style="margin-top:4px">Rotary Iași Curtea Domnească</p>
+    <h1>Director</h1><p class="muted" style="margin-top:4px">Rotary Iași Curtea Domnească</p>
+    <div class="chips" style="margin-top:16px">${[['alumni', 'Alumni'], ['bursier', 'Bursieri'], ['membru', 'Membri']]
+      .map(([k, l]) => `<button class="chip ${state.dirRole === k ? 'active' : ''}" data-dir="${k}">${l}</button>`).join('')}</div>
     <label class="search"><i data-lucide="search"></i>
       <input id="aq" type="search" placeholder="Caută nume, domeniu, profesie..." value="${esc(state.aq)}"></label>
     <div class="chips">${domains.map(d => `<button class="chip ${state.domain === d ? 'active' : ''}" data-domain="${esc(d)}">${esc(d)}</button>`).join('')}</div>
@@ -208,8 +213,8 @@ function alumniCard(a, i) {
       <div class="alumni-head">
         <div class="avatar" style="background:${color}">${esc(fn[0] || '') + esc(ln[0] || '')}</div>
         <div class="alumni-info">
-          <div class="alumni-name"><h4>${esc(name)}</h4><span class="badge-alumni">Alumni</span></div>
-          ${[[a.domain, a.graduated_faculty], [a.profession]].map(p => p.filter(Boolean).map(esc).join(' · '))
+          <div class="alumni-name"><h4>${esc(name)}</h4><span class="badge-alumni">${ROLE_ONE[a.role] || ''}</span></div>
+          ${[[a.domain, a.current_faculty, a.graduated_faculty], [a.profession]].map(p => p.filter(Boolean).map(esc).join(' · '))
             .filter(Boolean).map(l => `<p>${l}</p>`).join('')}
           ${a.email ? `<a class="mail" href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : ''}
         </div>
@@ -308,6 +313,14 @@ function renderCont() {
   const ed = events.find(e => e.id === editId), eds = ed && new Date(ed.starts_at);
   const an = announcements.find(a => a.id === editAnId);
   const v = (k, d = '') => esc(ed ? ed[k] ?? '' : d);
+  const nowD = new Date(), byStart = (a, b) => new Date(a.starts_at) - new Date(b.starts_at);
+  const pastN = events.filter(e => new Date(e.starts_at) < nowD).length;
+  const adminEvs = [...events].filter(e => showPastEvents || new Date(e.starts_at) >= nowD).sort(byStart);
+  const oldN = announcements.filter(a => !isActiveNews(a)).length;
+  const adminNews = announcements.filter(a => showOldNews || isActiveNews(a));
+  const mqv = state.mq.trim().toLowerCase();
+  const mem = members.filter(m => matches(mqv, m.first_name, m.last_name, m.email));
+  const memShown = mqv || showAllMembers ? mem : mem.slice(0, 5);
   const admin = !u.is_admin ? '' : `
     <h2>Panou Admin</h2>
     <form class="panel" data-form="event">
@@ -323,9 +336,10 @@ function renderCont() {
       ${ed ? '<button type="button" class="btn-secondary" data-canceledit>Renunță</button>' : ''}${ok('event')}
     </form>
     <div class="panel"><h4>Evenimente</h4>
-      ${[...events].sort((a, b) => new Date(b.starts_at) - new Date(a.starts_at)).map(e => `<div class="pend"><div><b>${esc(e.title)}</b>
+      ${adminEvs.map(e => `<div class="pend"><div><b>${esc(e.title)}</b>
         <p>${new Date(e.starts_at).toLocaleDateString('ro-RO')}</p></div>
         <button class="btn-go" data-edit="${e.id}">Editează</button><button class="btn-rej" data-del="${e.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun eveniment.</p>'}
+      ${pastN ? `<button class="link-btn" data-toggle="past">${showPastEvents ? 'Ascunde evenimentele trecute' : `Arată evenimentele trecute (${pastN})`}</button>` : ''}
     </div>
     <form class="panel" data-form="news">
       <h4>${an ? 'Editează anunțul' : 'Adaugă anunț nou'}</h4>
@@ -337,9 +351,10 @@ function renderCont() {
       ${an ? '<button type="button" class="btn-secondary" data-canceleditan>Renunță</button>' : ''}${ok('news')}
     </form>
     <div class="panel"><h4>Anunțuri</h4>
-      ${[...announcements].sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at)).map(a => `<div class="pend"><div><b>${esc(a.title)}</b>
+      ${[...adminNews].sort((a, b) => b.is_pinned - a.is_pinned || new Date(b.created_at) - new Date(a.created_at)).map(a => `<div class="pend"><div><b>${esc(a.title)}</b>
         ${a.is_pinned ? '<p>Fixat</p>' : ''}</div>
         <button class="btn-go" data-editan="${a.id}">Editează</button><button class="btn-go" data-pin="${a.id}">${a.is_pinned ? 'Anulează fixarea' : 'Fixează'}</button><button class="btn-rej" data-delan="${a.id}">Șterge</button></div>`).join('') || '<p class="muted">Niciun anunț.</p>'}
+      ${oldN ? `<button class="link-btn" data-toggle="old">${showOldNews ? 'Ascunde arhiva' : `Arată arhiva (${oldN})`}</button>` : ''}
     </div>
     <div class="panel"><h4>Conturi în așteptarea aprobării</h4>
       ${pending.map(p => `<div class="pend"><div><b>${esc(`${p.first_name || ''} ${p.last_name || ''}`.trim())}</b>
@@ -350,10 +365,11 @@ function renderCont() {
     <div class="panel"><h4>Membri și roluri</h4>
       <label class="search"><i data-lucide="search"></i>
         <input id="mq" type="search" placeholder="Caută membru..." value="${esc(state.mq)}"></label>
-      ${members.filter(m => matches(state.mq.trim().toLowerCase(), m.first_name, m.last_name, m.email)).map(m => `<div class="pend"><div><b>${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</b>
+      ${memShown.map(m => `<div class="pend"><div><b>${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</b>
         <p>${esc(m.email)}</p></div>
         <select data-role="${m.id}" aria-label="Rol">${Object.entries(ROLE_ONE).map(([k, l]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="btn-go" data-admin="${m.id}" ${m.id === currentUser.id ? 'disabled' : ''}>${m.is_admin ? 'Admin ✓' : 'Fă Admin'}</button></div>`).join('') || '<p class="muted">Niciun membru.</p>'}
+      ${!mqv && mem.length > 5 ? `<button class="link-btn" data-toggle="members">${showAllMembers ? 'Restrânge lista' : `Arată toți (${mem.length})`}</button>` : ''}
     </div>`;
   return `
     <h1>Cont</h1>
@@ -447,7 +463,7 @@ async function loadData() {
   const [ev, an, al, pe, nm] = await Promise.all([
     sb.from('events').select('*, event_rsvps(user_id)'),
     sb.from('announcements').select('*'),
-    sb.from('alumni_directory').select('*'),
+    sb.from('community_directory').select('*'),
     me.is_admin ? sb.from('profiles').select('*').eq('status', 'pending') : { data: [] },
     me.is_admin ? sb.from('profiles').select('id, first_name, last_name, email, role, is_admin').eq('status', 'approved') : { data: [] }
   ]);
@@ -585,7 +601,7 @@ function render() {
 }
 
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck],[data-push],[data-admin]');
+  const t = ev.target.closest('[data-tab],[data-filter],[data-rsvp],[data-domain],[data-day],[data-month],[data-ics],[data-pending],[data-event],[data-notif],[data-close],[data-readall],[data-nitem],[data-edit],[data-editan],[data-canceleditan],[data-expand],[data-del],[data-canceledit],[data-pin],[data-delan],[data-auth],[data-signout],[data-recheck],[data-push],[data-admin],[data-toggle],[data-dir]');
   if (!t) return;
   if (t.dataset.auth) { authMode = t.dataset.auth; authMsg = ''; return render(); }
   if (t.dataset.signout !== undefined) return signOut();
@@ -601,6 +617,12 @@ document.addEventListener('click', async ev => {
     if (error) return alert('Nu s-a putut actualiza: ' + error.message);
     m.is_admin = !m.is_admin; return render();
   }
+  if (t.dataset.toggle) {
+    const k = t.dataset.toggle;
+    if (k === 'past') showPastEvents = !showPastEvents; else if (k === 'old') showOldNews = !showOldNews; else showAllMembers = !showAllMembers;
+    return render();
+  }
+  if (t.dataset.dir) { state.dirRole = t.dataset.dir; state.domain = 'Toți'; return render(); }
   if (t.dataset.rsvp) return toggleRsvp(t.dataset.rsvp);
   if (t.dataset.event) return openEvent(t.dataset.event);
   if (t.dataset.notif !== undefined) { state.notif = true; return render(); }

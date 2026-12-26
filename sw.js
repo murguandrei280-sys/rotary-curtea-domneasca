@@ -1,5 +1,5 @@
-const CACHE = 'rotary-v7';
-const FILES = ['./', './index.html', './css/style.css?v=6', './js/app.js?v=6', './js/supabase.js?v=6', './manifest.json'];
+const CACHE = 'rotary-v8';
+const FILES = ['./', './index.html', './css/style.css?v=7', './js/app.js?v=7', './js/supabase.js?v=7', './manifest.json'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
